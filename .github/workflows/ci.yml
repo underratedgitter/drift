@@ -2,9 +2,9 @@ name: CI
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 concurrency:
@@ -38,6 +38,8 @@ jobs:
           if-no-files-found: ignore
 
   app:
+    # The release workflow builds its own, signed app; skip the ad-hoc build there.
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -56,17 +58,3 @@ jobs:
           path: target/universal-apple-darwin/release/bundle/dmg/*.dmg
           retention-days: 7
           if-no-files-found: error
-
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [checks, app]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with: {name: Drift-macOS, path: dist}
-      - name: Publish the disk image to a GitHub Release
-        run: gh release create "$GITHUB_REF_NAME" dist/*.dmg --repo "$GITHUB_REPOSITORY" --title "Drift $GITHUB_REF_NAME" --notes "Universal Mac app (Apple Silicon and Intel), macOS 11 or later. Ad-hoc signed, not notarized; see the README for how to open it the first time."
-        env:
-          GH_TOKEN: ${{ github.token }}

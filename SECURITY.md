@@ -39,7 +39,7 @@ All of these run over real TLS sockets and the real filesystem
   reservation: a large approved transfer can fill the disk.
 - Received files keep their contents, not permissions, extended attributes,
   symlinks or executable flags. Empty folders are not sent.
-- Builds are ad-hoc signed and not notarized, and there is no automatic updater.
+- Builds are ad-hoc signed and not notarized unless the release was made with the Apple secrets (the release notes say which), and there is no automatic updater.
 
 Report suspected issues privately to the project owner. Never include
 invitation codes, private interface URLs, capabilities or file contents.

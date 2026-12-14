@@ -1,0 +1,130 @@
+name: Release
+# Pushing a v* tag builds the universal Mac app and publishes its disk image.
+# The same workflow with "Run workflow" builds without publishing, to test signing.
+#
+# Signing and notarization are optional. With the repository secrets below the
+# app is signed with a Developer ID certificate and notarized by Apple. Without
+# them it is ad-hoc signed and the release notes say so; nothing fails.
+#
+#   APPLE_CERTIFICATE            base64 of the Developer ID Application .p12
+#   APPLE_CERTIFICATE_PASSWORD   its export password
+#   APPLE_SIGNING_IDENTITY       e.g. "Developer ID Application: Name (TEAMID)"
+#   APPLE_ID, APPLE_PASSWORD     Apple ID and an app-specific password (notarize)
+#   APPLE_TEAM_ID                the team that owns the certificate (notarize)
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: checks
+    runs-on: macos-15
+    timeout-minutes: 60
+    outputs:
+      signed: ${{ steps.mode.outputs.signed }}
+      notarized: ${{ steps.mode.outputs.notarized }}
+    env:
+      # Secrets cannot be tested in a step `if`, so reduce them to booleans here.
+      HAVE_CERT: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '' }}
+      HAVE_NOTARY: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '' && secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: {node-version: '24', cache: npm}
+      - run: rustup update stable && rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: npm ci
+
+      - name: Tag matches the app version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: node scripts/release-tools.mjs check-version "$GITHUB_REF_NAME"
+
+      - id: mode
+        name: Choose how to sign
+        run: |
+          if [ "$HAVE_NOTARY" = true ]; then
+            echo "signed=true" >> "$GITHUB_OUTPUT"; echo "notarized=true" >> "$GITHUB_OUTPUT"
+          elif [ "$HAVE_CERT" = true ]; then
+            echo "signed=true" >> "$GITHUB_OUTPUT"; echo "notarized=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No notarization secrets: the app is signed but not notarized."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"; echo "notarized=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No signing secrets: the app is ad-hoc signed and not notarized."
+          fi
+
+      - name: Build (Developer ID signed and notarized)
+        if: steps.mode.outputs.notarized == 'true'
+        run: npm run app:build -- --bundles app,dmg
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+      - name: Build (Developer ID signed, not notarized)
+        if: steps.mode.outputs.signed == 'true' && steps.mode.outputs.notarized != 'true'
+        run: npm run app:build -- --bundles app,dmg
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+
+      - name: Build (ad-hoc signed)
+        if: steps.mode.outputs.signed != 'true'
+        run: npm run app:build -- --bundles app,dmg
+
+      - name: Check the built app
+        run: |
+          app=target/universal-apple-darwin/release/bundle/macos/Drift.app
+          lipo -archs "$app/Contents/MacOS/drift-app" | grep -q 'x86_64 arm64'
+          codesign --verify --deep --strict --verbose=2 "$app"
+          if [ "${{ steps.mode.outputs.signed }}" = true ]; then
+            codesign -dv "$app" 2>&1 | grep -q 'Authority=Developer ID Application'
+          fi
+          if [ "${{ steps.mode.outputs.notarized }}" = true ]; then
+            xcrun stapler validate "$app"
+            spctl --assess --type execute --verbose=2 "$app"
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Drift-macOS
+          path: target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with: {name: Drift-macOS, path: dist}
+      - name: Publish the disk image to a GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNED: ${{ needs.build.outputs.signed }}
+          NOTARIZED: ${{ needs.build.outputs.notarized }}
+        run: |
+          if [ "$NOTARIZED" = true ]; then
+            trust="Signed with a Developer ID certificate and notarized by Apple."
+          elif [ "$SIGNED" = true ]; then
+            trust="Signed with a Developer ID certificate but not notarized; macOS may ask you to confirm the first launch."
+          else
+            trust="Ad-hoc signed, not notarized. Open it once with right-click, Open; see the README."
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/*.dmg --repo "$GITHUB_REPOSITORY" \
+            --title "Drift $GITHUB_REF_NAME" \
+            --notes "Universal Mac app (Apple Silicon and Intel), macOS 11 or later. $trust"
