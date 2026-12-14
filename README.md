@@ -25,8 +25,8 @@ Download the disk image from [Releases](https://github.com/underratedgitter/drif
 (or the `Drift-macOS` artifact of a recent CI run), open it and drag **Drift** to
 **Applications**.
 
-The app is ad-hoc signed, not notarized by Apple, so macOS blocks it the first
-time. Open it once with **right-click › Open** and confirm. On macOS 15 or later,
+Unless the release notes say it was notarized, the app is ad-hoc signed and macOS
+blocks it the first time. Open it once with **right-click › Open** and confirm. On macOS 15 or later,
 open **System Settings › Privacy & Security** and choose **Open Anyway**.
 
 On first launch macOS asks two questions. Allow both:
@@ -86,7 +86,35 @@ npx playwright install chromium && npm run test:ui
 ```
 
 CI runs all of this on macOS for every push and pull request and builds the
-universal disk image. Pushing a `v*` tag also publishes that image as a release.
+universal disk image.
+
+## Releasing
+
+Set the version in `package.json`, `src-tauri/tauri.conf.json` and
+`src-tauri/Cargo.toml`, then push a tag that matches it:
+
+```sh
+git tag v0.4.0 && git push origin v0.4.0
+```
+
+`.github/workflows/release.yml` runs the checks, builds the universal app and
+publishes the disk image as a GitHub Release. It refuses a tag that does not
+match the three versions. "Run workflow" on the Actions page builds without
+publishing.
+
+Signing is optional. Add these repository secrets to sign with a Developer ID
+certificate and have Apple notarize the app (needs an Apple Developer account):
+
+| Secret | Value |
+|---|---|
+| `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD` | the Developer ID Application `.p12`, base64-encoded, and its password |
+| `APPLE_SIGNING_IDENTITY` | e.g. `Developer ID Application: Your Name (TEAMID)` |
+| `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | Apple ID, an app-specific password, and the team ID, to notarize |
+
+With the certificate secrets only, the app is signed but not notarized. With none,
+it is ad-hoc signed. Neither case fails the build, and the release notes say
+which one it was. The build also checks that the app has both architectures and a
+valid signature, and for a notarized build that the ticket is stapled.
 
 ## How it works
 
